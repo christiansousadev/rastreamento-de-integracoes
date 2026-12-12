@@ -1,10 +1,16 @@
-# Rastreamento de uma integração de pedidos
+# Tracing an order from API to ERP
 
-A partir do número de um pedido, encontre no Jaeger a chamada ao ERP que falhou e confira se o pedido foi gravado. A aplicação usa Node.js, fila persistente no PostgreSQL, OpenTelemetry, um coletor OTLP e um ERP HTTP simulado. Os dados são inteiramente fictícios.
+[![Ler em português (PT-BR)](docs/readme-pt-br.svg)](README.pt-BR.md)
 
-## Executar
+A failed HTTP call can still lead to a completed order. Follow **DEMO-102** across a Node.js API, a durable PostgreSQL queue, a worker and a simulated ERP. OpenTelemetry propagates the trace ID across the queue and HTTP requests. A local OTLP collector forwards the spans to Jaeger.
 
-Requer Docker com Compose v2. Na pasta do repositório:
+![Jaeger trace with two ERP request attempts for the same order](docs/rastro.png)
+
+*Look for the two `tentativa HTTP ao ERP` spans. The first returns 503. The retry returns 201 and creates one ERP record.*
+
+## Run the three cases
+
+Use Docker with Compose v2 and PowerShell at the repository root. The first build creates the shared Node.js image used by the API, worker and ERP.
 
 ~~~powershell
 docker compose build entrada
@@ -14,21 +20,34 @@ docker compose exec -T entrada npm test
 Invoke-RestMethod http://localhost:8119/pedidos/DEMO-102
 ~~~
 
-Copie o campo **trace_id**, abra **http://localhost:16686** e insira o ID no campo de busca por trace. O serviço recebe o pedido, grava a fila, restaura o contexto no worker e chama o ERP. O rastro de DEMO-102 contém os retornos **503** e **201**. O histórico de logs usa o mesmo identificador.
+Copy `trace_id` from the last response into [Jaeger](http://localhost:16686). If the trace is still being exported, wait a few seconds and search again. Service logs carry the same identifier.
 
-| Pedido | Tentativas | Estado final | Pedidos no ERP |
-|---|---:|---|---:|
-| DEMO-101 | 1 | concluido | 1 |
-| DEMO-102 | 2 | concluido | 1 |
-| DEMO-103 | 1 | rejeitado | 0 |
+| Order | ERP responses | Attempts | Final state | ERP records |
+|---|---|---:|---|---:|
+| DEMO-101 | 201 | 1 | `concluido` | 1 |
+| DEMO-102 | 503 → 201 | 2 | `concluido` | 1 |
+| DEMO-103 | 422 | 1 | `rejeitado` | 0 |
 
-![Rastro local no Jaeger mostrando as duas tentativas de gravar o pedido no ERP](docs/rastro.png)
+## Submit a new order
 
-## Contrato e testes
+~~~powershell
+$body = @{ id = 'LAB-104'; sku = 'INSTAVEL' } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri http://localhost:8119/pedidos -ContentType 'application/json' -Body $body
+Invoke-RestMethod http://localhost:8119/pedidos/LAB-104
+~~~
 
-Envie JSON com `id` e `sku` para `POST /pedidos`. Os identificadores usam letras maiúsculas, números e hífens. O mesmo ID com o mesmo SKU mantém o primeiro rastro e a mesma gravação. Um SKU diferente sob o mesmo ID gera 409. O SKU INSTAVEL produz uma falha transitória na primeira tentativa, INEXISTENTE produz rejeição definitiva.
+The [API](servicos/entrada.mjs) accepts uppercase letters, digits and hyphens in `id` (1–64 characters) and `sku` (1–40). A 202 means the order was accepted for processing. Repeat the GET request until the order reaches a final state.
 
-- `servicos/` implementa entrada, worker e ERP. O worker reserva trabalho com prazo, aplica até três tentativas e usa o número do pedido como chave no ERP. Falhas 4xx encerram o processamento.
-- `compartilhado/telemetria.mjs` propaga o contexto W3C na fila e no HTTP. Logs contêm identificadores e eventos.
-- `tests/` verifica a relação pai/filho dos spans em memória e consulta o Jaeger real para validar ambos os códigos HTTP. Cada execução usa novos identificadores sintéticos.
-- O Jaeger usa armazenamento Badger em volume local. A fila e o ERP usam um volume PostgreSQL. Use `docker compose stop` para pausar ou `docker compose down` para encerrar. Para criar um novo trio de pedidos sem perder os anteriores, rode `docker compose exec -T entrada npm run demo -- --nova`. A porta do Jaeger pode ser alterada com `PORTA_JAEGER`.
+- Reusing the same order ID and SKU returns the original trace ID. Reusing the ID with a different SKU returns 409.
+- [The worker](servicos/worker.mjs) reserves one item for 30 seconds. A temporary server failure can trigger up to three total attempts. Client errors end processing immediately.
+- [The ERP simulator](servicos/erp.mjs) fails once for `INSTAVEL` and always rejects `INEXISTENTE`. It uses the order ID to prevent duplicate inserts.
+
+## Test and stop
+
+[The tests](tests/rastros.test.mjs) check parent and child spans in memory and query the running Jaeger instance for both status codes. Use `docker compose exec -T entrada npm run demo -- --nova` to create another trio with fresh IDs.
+
+The demo stores Jaeger traces in Badger and orders in PostgreSQL. `docker compose stop` pauses services. `docker compose down` removes containers while preserving volumes. Set `PORTA_JAEGER` or `PORTA_RASTROS` before startup to change host ports. All included orders are fictional.
+
+---
+
+[**Developer Christian Sousa**](https://christiansousa.dev)
