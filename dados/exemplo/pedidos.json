@@ -1,0 +1,1 @@
+[{"id":"DEMO-101","sku":"PAPEL","estado":"concluido","tentativas":1,"registros":1},{"id":"DEMO-102","sku":"INSTAVEL","estado":"concluido","tentativas":2,"registros":1},{"id":"DEMO-103","sku":"INEXISTENTE","estado":"rejeitado","tentativas":1,"registros":0}]
